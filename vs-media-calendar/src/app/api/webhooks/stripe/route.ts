@@ -3,7 +3,7 @@ import Stripe from "stripe"
 import { prisma } from "@/lib/prisma"
 import { sendBookingConfirmationEmail, sendVideographerRequestEmail, sendInvoicePaidEmail, sendInvoicePaidConfirmationEmail } from "@/lib/email"
 import { SERVICE_LABELS, ADDITIONAL_INTRO_PRICE } from "@/lib/pricing"
-import { createMoloniInvoice, moloniPdfAttachments } from "@/lib/moloni"
+import { createMoloniInvoice, moloniPdfAttachments, syncChargeMoloniDraft } from "@/lib/moloni"
 import type { ServiceType } from "@prisma/client"
 import { introConsultantFilter, introSplitCount } from "@/lib/intros"
 
@@ -44,10 +44,27 @@ export async function POST(req: NextRequest) {
         },
       })
 
+      // Cobranças com rascunho criado pelo admin: ver se já foi emitido no
+      // Moloni. Um rascunho por emitir não é fatura — não se anexa nem se
+      // duplica; o admin emite-o lá. Se foi apagado, cria-se uma fatura nova.
+      for (const charge of paid) {
+        if (!charge.moloniDocumentId || !charge.moloniDraft) continue
+        try {
+          const state = await syncChargeMoloniDraft(charge)
+          if (state === "issued") charge.moloniDraft = false
+          if (state === "missing") {
+            charge.moloniDocumentId = null
+            charge.moloniDraft = false
+          }
+        } catch (e) {
+          console.error(`[webhook] estado do rascunho da cobrança ${charge.id} não confirmado:`, e)
+        }
+      }
+
       // Um documento Moloni por vídeo/intro pago
       const moloniIds = new Map<string, number>()
       for (const charge of paid) {
-        if (charge.moloniDocumentId) moloniIds.set(charge.id, charge.moloniDocumentId)
+        if (charge.moloniDocumentId && !charge.moloniDraft) moloniIds.set(charge.id, charge.moloniDocumentId)
       }
       if (process.env.MOLONI_CLIENT_ID) {
         for (const charge of paid) {

@@ -362,7 +362,7 @@ export default async function ConsultantPaymentsPage({
                       </p>
                     </div>
                     <p className="text-sm font-bold text-slate-900">{formatPrice(c.totalAmount)}</p>
-                    {c.moloniDocumentId ? (
+                    {c.moloniDocumentId && !c.moloniDraft ? (
                       <a
                         href={`/api/charges/${c.id}/pdf`}
                         target="_blank"

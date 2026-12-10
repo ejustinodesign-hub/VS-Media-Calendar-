@@ -330,6 +330,25 @@ export async function syncMoloniDraft(invoice: {
   return state
 }
 
+// O mesmo para uma cobrança vídeo a vídeo com rascunho no Moloni.
+export async function syncChargeMoloniDraft(charge: {
+  id: string
+  moloniDocumentId: number | null
+  moloniDraft: boolean
+}): Promise<MoloniDocumentState | null> {
+  if (!charge.moloniDocumentId || !charge.moloniDraft) return null
+  const state = await getMoloniDocumentState(charge.moloniDocumentId)
+  if (state === "issued") {
+    await prisma.charge.update({ where: { id: charge.id }, data: { moloniDraft: false } })
+  } else if (state === "missing") {
+    await prisma.charge.update({
+      where: { id: charge.id },
+      data: { moloniDocumentId: null, moloniDraft: false },
+    })
+  }
+  return state
+}
+
 // Vai buscar o PDF de um documento Moloni. Devolve os bytes quando é
 // possível descarregá-lo e, em qualquer caso, o URL que o Moloni deu.
 // O getPDFLink pode responder com uma string JSON, um objeto JSON ou o URL

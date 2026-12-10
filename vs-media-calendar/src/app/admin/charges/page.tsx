@@ -4,9 +4,11 @@ import { prisma } from "@/lib/prisma"
 import { Header } from "@/components/layout/header"
 import { formatPrice } from "@/lib/pricing"
 import { CHARGE_OVERDUE_DAYS } from "@/lib/charges"
-import { Video, Package, CheckCircle2, Clock, AlertCircle, Receipt, Download } from "lucide-react"
+import { Video, Package, CheckCircle2, Clock, AlertCircle, Receipt, Download, FileText, FilePen } from "lucide-react"
 import Link from "next/link"
 import { OctoberJobsButton } from "./october-jobs-button"
+import { ChargeInvoiceButtons } from "./charge-invoice-buttons"
+import { syncChargeMoloniDraft } from "@/lib/moloni"
 import { OCTOBER_BACKFILL, OCTOBER_BACKFILL_BOOKING_COUNT, OCTOBER_BACKFILL_MARKER } from "@/lib/october-backfill"
 import { SendOutstandingRemindersButton } from "../invoices/send-outstanding-reminders-button"
 
@@ -32,6 +34,22 @@ export default async function AdminChargesPage({
     orderBy: { createdAt: "desc" },
     take: 300,
   })
+
+  // Rascunhos no Moloni: confirmar se entretanto foram emitidos (ou apagados) lá
+  await Promise.all(
+    charges.filter((c) => c.moloniDocumentId && c.moloniDraft).map(async (c) => {
+      try {
+        const state = await syncChargeMoloniDraft(c)
+        if (state === "issued") c.moloniDraft = false
+        if (state === "missing") {
+          c.moloniDocumentId = null
+          c.moloniDraft = false
+        }
+      } catch (e) {
+        console.error(`[admin/charges] estado do rascunho ${c.moloniDocumentId} não confirmado:`, e)
+      }
+    })
+  )
 
   const total = charges.reduce((s, c) => s + c.totalAmount, 0)
 
@@ -153,10 +171,27 @@ export default async function AdminChargesPage({
                   {c.status === "PAID" && (
                     <span className="flex items-center gap-1 text-[11px] text-emerald-600 font-semibold">
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      {c.moloniDocumentId ? `Moloni #${c.moloniDocumentId}` : "Pago"}
+                      Pago
                     </span>
                   )}
-                  {c.status === "PAID" && c.moloniDocumentId && (
+                  {/* Fatura Moloni: emitida, em rascunho, ou por emitir */}
+                  {c.moloniDocumentId && c.moloniDraft && (
+                    <span
+                      className="flex items-center gap-1 text-[11px] text-amber-600 font-semibold"
+                      title="Reveja e emita o documento no Moloni. O estado atualiza aqui automaticamente."
+                    >
+                      <FilePen className="w-3.5 h-3.5" />
+                      Rascunho #{c.moloniDocumentId}
+                    </span>
+                  )}
+                  {c.moloniDocumentId && !c.moloniDraft && (
+                    <span className="flex items-center gap-1 text-[11px] text-slate-500 font-semibold">
+                      <FileText className="w-3.5 h-3.5" />
+                      Fatura #{c.moloniDocumentId}
+                    </span>
+                  )}
+                  {!c.moloniDocumentId && <ChargeInvoiceButtons chargeId={c.id} />}
+                  {c.moloniDocumentId && !c.moloniDraft && (
                     <a
                       href={`/api/charges/${c.id}/pdf`}
                       target="_blank"

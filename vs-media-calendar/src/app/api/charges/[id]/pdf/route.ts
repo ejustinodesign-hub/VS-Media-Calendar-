@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { auth } from "@/auth"
 import { prisma } from "@/lib/prisma"
-import { moloniPdfResponse } from "@/lib/moloni"
+import { moloniPdfResponse, syncChargeMoloniDraft } from "@/lib/moloni"
 
 // GET: PDF da fatura Moloni de uma cobrança paga (vídeo a vídeo).
 // O consultor só vê as suas; o admin vê todas.
@@ -14,7 +14,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params
   const charge = await prisma.charge.findUnique({
     where: { id },
-    select: { consultantId: true, moloniDocumentId: true, paidAt: true },
+    select: { id: true, consultantId: true, moloniDocumentId: true, moloniDraft: true, paidAt: true },
   })
   if (!charge) {
     return NextResponse.json({ error: "Cobrança não encontrada" }, { status: 404 })
@@ -27,6 +27,14 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
   if (!charge.moloniDocumentId) {
     return NextResponse.json({ error: "Fatura ainda não emitida no Moloni" }, { status: 404 })
+  }
+
+  // Rascunho: só há PDF depois de emitido no Moloni
+  if (charge.moloniDraft) {
+    const state = await syncChargeMoloniDraft(charge).catch(() => "draft" as const)
+    if (state !== "issued") {
+      return NextResponse.json({ error: "Fatura ainda não emitida no Moloni" }, { status: 404 })
+    }
   }
 
   const date = (charge.paidAt ?? new Date()).toISOString().slice(0, 10)
