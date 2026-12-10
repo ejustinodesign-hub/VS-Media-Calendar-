@@ -93,10 +93,10 @@ export async function POST(req: NextRequest) {
       const paidDate = new Date().toISOString().slice(0, 10)
       const attachments = consultant
         ? await moloniPdfAttachments(
-            paid
-              .filter((c) => moloniIds.has(c.id))
-              .map((c, i, arr) => ({
-                documentId: moloniIds.get(c.id)!,
+            // Uma fatura pode cobrir várias cobranças — anexar cada uma só uma vez
+            [...new Set(paid.filter((c) => moloniIds.has(c.id)).map((c) => moloniIds.get(c.id)!))]
+              .map((documentId, i, arr) => ({
+                documentId,
                 fileName: arr.length > 1 ? `fatura-${paidDate}-${i + 1}.pdf` : `fatura-${paidDate}.pdf`,
               }))
           )

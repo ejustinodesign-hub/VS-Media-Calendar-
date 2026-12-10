@@ -338,13 +338,13 @@ export async function syncChargeMoloniDraft(charge: {
 }): Promise<MoloniDocumentState | null> {
   if (!charge.moloniDocumentId || !charge.moloniDraft) return null
   const state = await getMoloniDocumentState(charge.moloniDocumentId)
+  // Uma fatura pode cobrir várias cobranças do mesmo consultor: o estado do
+  // documento aplica-se a todas as que o partilham
+  const sharing = { moloniDocumentId: charge.moloniDocumentId }
   if (state === "issued") {
-    await prisma.charge.update({ where: { id: charge.id }, data: { moloniDraft: false } })
+    await prisma.charge.updateMany({ where: sharing, data: { moloniDraft: false } })
   } else if (state === "missing") {
-    await prisma.charge.update({
-      where: { id: charge.id },
-      data: { moloniDocumentId: null, moloniDraft: false },
-    })
+    await prisma.charge.updateMany({ where: sharing, data: { moloniDocumentId: null, moloniDraft: false } })
   }
   return state
 }

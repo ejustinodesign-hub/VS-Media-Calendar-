@@ -4,10 +4,10 @@ import { prisma } from "@/lib/prisma"
 import { Header } from "@/components/layout/header"
 import { formatPrice } from "@/lib/pricing"
 import { CHARGE_OVERDUE_DAYS } from "@/lib/charges"
-import { Video, Package, CheckCircle2, Clock, AlertCircle, Receipt, Download, FileText, FilePen } from "lucide-react"
+import { Video, Package, CheckCircle2, AlertCircle, Receipt, Download, FileText, FilePen } from "lucide-react"
 import Link from "next/link"
 import { OctoberJobsButton } from "./october-jobs-button"
-import { ChargeInvoiceButtons } from "./charge-invoice-buttons"
+import { ChargeInvoiceButtons, MarkChargesPaidButton } from "./charge-invoice-buttons"
 import { syncChargeMoloniDraft } from "@/lib/moloni"
 import { OCTOBER_BACKFILL, OCTOBER_BACKFILL_BOOKING_COUNT, OCTOBER_BACKFILL_MARKER } from "@/lib/october-backfill"
 import { SendOutstandingRemindersButton } from "../invoices/send-outstanding-reminders-button"
@@ -36,17 +36,26 @@ export default async function AdminChargesPage({
   })
 
   // Rascunhos no Moloni: confirmar se entretanto foram emitidos (ou apagados) lá
+  // (uma vez por documento — uma fatura pode cobrir várias cobranças)
+  const drafts = new Map<number, typeof charges>()
+  for (const c of charges) {
+    if (c.moloniDocumentId && c.moloniDraft) {
+      drafts.set(c.moloniDocumentId, [...(drafts.get(c.moloniDocumentId) ?? []), c])
+    }
+  }
   await Promise.all(
-    charges.filter((c) => c.moloniDocumentId && c.moloniDraft).map(async (c) => {
+    [...drafts.entries()].map(async ([documentId, sharing]) => {
       try {
-        const state = await syncChargeMoloniDraft(c)
-        if (state === "issued") c.moloniDraft = false
-        if (state === "missing") {
-          c.moloniDocumentId = null
-          c.moloniDraft = false
+        const state = await syncChargeMoloniDraft(sharing[0])
+        for (const c of sharing) {
+          if (state === "issued") c.moloniDraft = false
+          if (state === "missing") {
+            c.moloniDocumentId = null
+            c.moloniDraft = false
+          }
         }
       } catch (e) {
-        console.error(`[admin/charges] estado do rascunho ${c.moloniDocumentId} não confirmado:`, e)
+        console.error(`[admin/charges] estado do rascunho ${documentId} não confirmado:`, e)
       }
     })
   )
@@ -61,18 +70,28 @@ export default async function AdminChargesPage({
   ])
   const octoberPending = octoberBookings < OCTOBER_BACKFILL_BOOKING_COUNT || azeitaoCharges === 0
 
-  // Dívida acumulada por consultor
-  const byConsultant = new Map<string, { name: string; count: number; total: number }>()
-  if (filter === "PENDING") {
-    for (const c of charges) {
-      const name = c.consultant.name || c.consultant.email || "—"
-      const e = byConsultant.get(name) ?? { name, count: 0, total: 0 }
-      e.count++
-      e.total = Math.round((e.total + c.totalAmount) * 100) / 100
-      byConsultant.set(name, e)
+  // Por consultor: total, e o que ainda está por pagar e por faturar — para
+  // passar uma única fatura (ou marcar pago) para todas as cobranças dele
+  const byConsultant = new Map<string, {
+    id: string; name: string; count: number; total: number
+    pendingIds: string[]; uninvoicedIds: string[]
+  }>()
+  for (const c of charges) {
+    const e = byConsultant.get(c.consultantId) ?? {
+      id: c.consultantId,
+      name: c.consultant.name || c.consultant.email || "—",
+      count: 0, total: 0, pendingIds: [], uninvoicedIds: [],
     }
+    e.count++
+    e.total = Math.round((e.total + c.totalAmount) * 100) / 100
+    if (c.status === "PENDING") e.pendingIds.push(c.id)
+    if (!c.moloniDocumentId) e.uninvoicedIds.push(c.id)
+    byConsultant.set(c.consultantId, e)
   }
-  const debtors = [...byConsultant.values()].sort((a, b) => b.total - a.total)
+  const groups = [...byConsultant.values()].sort((a, b) => b.total - a.total)
+  const debtors = filter === "PENDING" ? groups : []
+  // Pagas (ex.: marcadas à mão) que ficaram sem fatura, por consultor
+  const paidUninvoiced = filter === "PAID" ? groups.filter((g) => g.uninvoicedIds.length > 1) : []
 
   return (
     <>
@@ -122,10 +141,31 @@ export default async function AdminChargesPage({
             </div>
             <div className="divide-y divide-slate-50">
               {debtors.map((d) => (
-                <div key={d.name} className="px-6 py-3 flex items-center gap-3">
-                  <p className="font-semibold text-slate-800 text-sm flex-1">{d.name}</p>
+                <div key={d.id} className="px-6 py-3 flex items-center gap-3 flex-wrap">
+                  <p className="font-semibold text-slate-800 text-sm flex-1 min-w-[160px]">{d.name}</p>
+                  {/* Várias cobranças: uma única fatura, ou marcar todas pagas */}
+                  {d.uninvoicedIds.length > 1 && <ChargeInvoiceButtons chargeIds={d.uninvoicedIds} />}
+                  {d.pendingIds.length > 1 && <MarkChargesPaidButton chargeIds={d.pendingIds} />}
                   <p className="text-xs text-slate-400">{d.count} vídeo(s)</p>
                   <p className="text-sm font-bold text-slate-900 w-24 text-right">{formatPrice(d.total)}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {paidUninvoiced.length > 0 && (
+          <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-500" />
+              <h3 className="font-bold text-slate-900 text-sm">Pagas sem fatura, por consultor</h3>
+            </div>
+            <div className="divide-y divide-slate-50">
+              {paidUninvoiced.map((g) => (
+                <div key={g.id} className="px-6 py-3 flex items-center gap-3 flex-wrap">
+                  <p className="font-semibold text-slate-800 text-sm flex-1 min-w-[160px]">{g.name}</p>
+                  <ChargeInvoiceButtons chargeIds={g.uninvoicedIds} />
+                  <p className="text-xs text-slate-400">{g.uninvoicedIds.length} sem fatura</p>
                 </div>
               ))}
             </div>
@@ -190,7 +230,8 @@ export default async function AdminChargesPage({
                       Fatura #{c.moloniDocumentId}
                     </span>
                   )}
-                  {!c.moloniDocumentId && <ChargeInvoiceButtons chargeId={c.id} />}
+                  {!c.moloniDocumentId && <ChargeInvoiceButtons chargeIds={[c.id]} />}
+                  {c.status === "PENDING" && <MarkChargesPaidButton chargeIds={[c.id]} />}
                   {c.moloniDocumentId && !c.moloniDraft && (
                     <a
                       href={`/api/charges/${c.id}/pdf`}
@@ -201,9 +242,6 @@ export default async function AdminChargesPage({
                       <Download className="w-3 h-3" />
                       PDF
                     </a>
-                  )}
-                  {c.status === "PENDING" && (
-                    <Clock className="w-3.5 h-3.5 text-amber-500" />
                   )}
                   <div className="text-right w-24">
                     <p className="text-sm font-bold text-slate-900">{formatPrice(c.totalAmount)}</p>
